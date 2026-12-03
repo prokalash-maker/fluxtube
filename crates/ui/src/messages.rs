@@ -57,6 +57,7 @@ pub enum UiMessage {
 
     // Search & URL input
     SearchInputChanged(String),
+    ClearSearchInput,
     SubmitSearch,
     SelectSearchSuggestion(String),
     ClearSearchHistory,
@@ -64,14 +65,18 @@ pub enum UiMessage {
     SetSearchDuration(VideoDurationFilter),
     SetSearchOrder(SearchOrder),
     OpenUrlOrClipboard,
+    LoadMoreSearch,
 
     // Home & Feeds
     RefreshFeed,
+    LoadMoreHome,
     SelectHomeCategory(String),
+    MainContentScrolled(f32),
 
     // Video playback & Watch page
     OpenVideo(String),
     OpenVideoAt(String, u64),
+    ToggleEmbedVisible,
     PlayerTogglePlay,
     PlayerSeekTo(u64),
     PlayerSeekRelative(i64),
@@ -116,6 +121,7 @@ pub enum UiMessage {
 
     // Settings & Performance Center
     SwitchSettingsTab(SettingsTab),
+    QuickToggleTheme,
     SelectTheme(ThemeKind),
     AccentColorChanged(String),
     SelectDensity(DensityMode),

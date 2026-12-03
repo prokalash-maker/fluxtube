@@ -1,4 +1,5 @@
 pub mod components;
+pub mod icons;
 pub mod tokens;
 
 pub use components::{
@@ -7,6 +8,7 @@ pub use components::{
     nav_pill_button_style, panel_style, pill_badge, primary_button_style, secondary_button_style,
     stat_tile, toast_banner,
 };
+pub use icons::{icon, Icon};
 pub use tokens::{
     parse_hex_color, DensityMode, LayoutMetrics, ThemeKind, ThemePalette, FONT_MONO_BOLD,
     FONT_UI_BOLD, FONT_UI_SEMIBOLD,

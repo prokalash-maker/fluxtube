@@ -29,6 +29,7 @@ fluxtube-updater = { workspace = true }
 fluxtube-design-system = { workspace = true }
 fluxtube-ui = { workspace = true }
 iced = { workspace = true }
+wry = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 reqwest = { workspace = true }

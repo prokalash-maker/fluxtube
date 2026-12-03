@@ -1,11 +1,11 @@
 use crate::messages::{AuthTab, ChannelTab, Route, SettingsTab, UiMessage};
-use crate::state::{format_relative_age, format_seconds_hms, UiState};
+use crate::state::{format_relative_age, format_seconds_hms, truncate_text, UiState};
 use fluxtube_core::{PerformanceProfileType, Video, VideoRating};
 use fluxtube_design_system::{
     accent_badge, activation_code_box, avatar_circle, chip_button_style, deterministic_tint,
-    empty_state, error_banner, ghost_button_style, input_style, nav_pill_button_style,
+    empty_state, error_banner, ghost_button_style, icon, input_style, nav_pill_button_style,
     panel_style, pill_badge, primary_button_style, secondary_button_style, stat_tile, toast_banner,
-    DensityMode, LayoutMetrics, ThemeKind, ThemePalette, FONT_MONO_BOLD, FONT_UI_BOLD,
+    DensityMode, Icon, LayoutMetrics, ThemeKind, ThemePalette, FONT_MONO_BOLD, FONT_UI_BOLD,
     FONT_UI_SEMIBOLD,
 };
 use fluxtube_localization::LocalizationManager;
@@ -36,23 +36,23 @@ pub fn route_label(route: Route, loc: &LocalizationManager) -> String {
     }
 }
 
-fn route_icon(route: Route) -> &'static str {
+fn route_icon_kind(route: Route) -> Icon {
     match route {
-        Route::Home => "⌂",
-        Route::Trending => "▲",
-        Route::Subscriptions => "◈",
-        Route::Shorts => "⚡",
-        Route::Live => "●",
-        Route::History => "◷",
-        Route::WatchLater => "◫",
-        Route::Liked => "♥",
-        Route::Playlists => "☰",
-        Route::Favorites => "★",
-        Route::Settings => "⚙",
-        Route::Diagnostics => "⌘",
-        Route::Search => "🔍",
-        Route::Watch => "▶",
-        Route::Channel => "◉",
+        Route::Home => Icon::Home,
+        Route::Trending => Icon::Flame,
+        Route::Subscriptions => Icon::Subscriptions,
+        Route::Shorts => Icon::Shorts,
+        Route::Live => Icon::Live,
+        Route::History => Icon::History,
+        Route::WatchLater => Icon::Clock,
+        Route::Liked => Icon::Heart,
+        Route::Playlists => Icon::List,
+        Route::Favorites => Icon::Star,
+        Route::Settings => Icon::Settings,
+        Route::Diagnostics => Icon::Activity,
+        Route::Search => Icon::Search,
+        Route::Watch => Icon::Play,
+        Route::Channel => Icon::User,
     }
 }
 
@@ -185,7 +185,7 @@ fn render_top_bar<'a>(
 
     let brand_badge = button(
         row![
-            container(text("▶").size(12).color(Color::WHITE))
+            container(icon(Icon::Play, 11.0, Color::WHITE))
                 .width(Length::Fixed(24.0))
                 .height(Length::Fixed(24.0))
                 .center_x(Length::Fixed(24.0))
@@ -210,47 +210,78 @@ fn render_top_bar<'a>(
     .padding([4, 8])
     .style(ghost_button_style(palette, metrics.radius_sm, false));
 
+    let mut search_pill = row![container(search_input).width(Length::Fill)]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+    if !state.search_query.is_empty() {
+        search_pill = search_pill.push(
+            button(icon(Icon::Close, 14.0, palette.text_muted))
+                .on_press(UiMessage::ClearSearchInput)
+                .padding([6, 8])
+                .style(ghost_button_style(palette, 999.0, false)),
+        );
+    }
+
     let mut bar = row![
-        button(
-            text(if state.sidebar_collapsed { "☰" } else { "◁" })
-                .size(metrics.font_body)
-                .color(palette.text_secondary)
-        )
-        .on_press(UiMessage::ToggleSidebar)
-        .padding([6, 10])
-        .style(ghost_button_style(palette, metrics.radius_sm, false)),
+        button(icon(Icon::Sidebar, 16.0, palette.text_secondary))
+            .on_press(UiMessage::ToggleSidebar)
+            .padding([6, 10])
+            .style(ghost_button_style(palette, metrics.radius_sm, false)),
         brand_badge,
-        Space::with_width(Length::Fixed(16.0)),
-        container(search_input).width(Length::FillPortion(3)),
+        Space::with_width(Length::Fixed(12.0)),
+        container(search_pill).width(Length::FillPortion(3)),
         button(
-            text(loc.t("search.button"))
-                .font(FONT_UI_SEMIBOLD)
-                .size(metrics.font_caption)
+            row![
+                icon(Icon::Search, 14.0, palette.on_accent),
+                text(loc.t("search.button"))
+                    .font(FONT_UI_SEMIBOLD)
+                    .size(metrics.font_caption),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
         )
         .on_press(UiMessage::SubmitSearch)
-        .padding([8, 16])
+        .padding([8, 14])
         .style(primary_button_style(palette, 999.0)),
-        button(text(loc.t("search.open_url")).size(metrics.font_caption))
-            .on_press(UiMessage::OpenUrlOrClipboard)
-            .padding([8, 12])
-            .style(secondary_button_style(palette, 999.0)),
+        button(
+            row![
+                icon(Icon::Link, 14.0, palette.text_secondary),
+                text(loc.t("search.open_url")).size(metrics.font_caption),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(UiMessage::OpenUrlOrClipboard)
+        .padding([8, 12])
+        .style(secondary_button_style(palette, 999.0)),
         Space::with_width(Length::FillPortion(1)),
     ]
     .spacing(metrics.space_sm)
     .align_y(Alignment::Center);
 
-    if state.is_mock_mode {
-        bar = bar.push(accent_badge(loc.t("auth.mock_mode_badge"), palette, metrics));
-    }
     if state.private_mode {
         bar = bar.push(pill_badge("Private", palette, metrics));
     }
 
+    bar = bar.push(
+        button(icon(
+            if palette.is_dark { Icon::Sun } else { Icon::Moon },
+            15.0,
+            palette.text_secondary,
+        ))
+        .on_press(UiMessage::QuickToggleTheme)
+        .padding([7, 9])
+        .style(secondary_button_style(palette, 999.0)),
+    );
+
     bar = bar.push(account_chip);
 
     container(bar)
-        .padding([10, 16])
+        .padding([8, 16])
         .width(Length::Fill)
+        .height(Length::Fixed(56.0))
+        .center_y(Length::Fixed(56.0))
         .style(move |_| container::Style {
             background: Some(Background::Color(palette.bg_secondary)),
             border: Border {
@@ -302,19 +333,30 @@ fn render_sidebar<'a>(
             col = col.push(Space::with_height(Length::Fixed(8.0)));
         }
 
-        let label_txt = if state.sidebar_collapsed {
-            route_icon(item.route).to_string()
+        let icon_color = if is_active {
+            palette.accent
         } else {
-            format!("{}   {}", route_icon(item.route), route_label(item.route, loc))
+            palette.text_secondary
+        };
+        let nav_icon = icon(route_icon_kind(item.route), 16.0, icon_color);
+
+        let btn_content: Element<'a, UiMessage> = if state.sidebar_collapsed {
+            container(nav_icon).center_x(Length::Fill).into()
+        } else {
+            let lbl = if is_active {
+                text(route_label(item.route, loc))
+                    .font(FONT_UI_SEMIBOLD)
+                    .size(metrics.font_body)
+            } else {
+                text(route_label(item.route, loc)).size(metrics.font_body)
+            };
+            row![nav_icon, lbl]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .into()
         };
 
-        let btn_text = if is_active {
-            text(label_txt).font(FONT_UI_SEMIBOLD).size(metrics.font_body)
-        } else {
-            text(label_txt).size(metrics.font_body)
-        };
-
-        let btn = button(btn_text)
+        let btn = button(btn_content)
             .on_press(UiMessage::Navigate(item.route))
             .width(Length::Fill)
             .padding([8, 12])
@@ -439,11 +481,14 @@ fn render_main_content<'a>(
 
     inner = inner.push(page);
 
-    container(scrollable(
-        container(inner)
-            .padding(metrics.space_lg as u16)
-            .width(Length::Fill),
-    ))
+    container(
+        scrollable(
+            container(inner)
+                .padding(metrics.space_lg as u16)
+                .width(Length::Fill),
+        )
+        .on_scroll(|vp| UiMessage::MainContentScrolled(vp.absolute_offset().y)),
+    )
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
@@ -460,38 +505,47 @@ fn render_video_card<'a>(
 
     let base_thumb: Element<'a, UiMessage> =
         if let Some(handle) = state.thumbnails.get(&video.thumbnail_url) {
-            image(handle.clone())
-                .width(Length::Fill)
-                .height(Length::Fixed(thumb_h))
-                .into()
+            container(
+                image(handle.clone())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(thumb_h))
+                    .content_fit(iced::ContentFit::Cover),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(thumb_h))
+            .clip(true)
+            .style(move |_| container::Style {
+                border: Border {
+                    radius: metrics.radius_sm.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .into()
         } else {
-            // Crisp minimal artwork card with subtle tint and centered play monogram
             let thumb_bg = Color::from_rgba(tint.r, tint.g, tint.b, if palette.is_dark { 0.16 } else { 0.12 });
+            let glyph = if video.is_live() {
+                Icon::Live
+            } else if video.is_short() {
+                Icon::Shorts
+            } else {
+                Icon::Play
+            };
             container(
                 column![
-                    container(
-                        text(if video.is_live() {
-                            "●"
-                        } else if video.is_short() {
-                            "⚡"
-                        } else {
-                            "▶"
-                        })
-                        .size(20.0)
-                        .color(Color::WHITE),
-                    )
-                    .width(Length::Fixed(44.0))
-                    .height(Length::Fixed(44.0))
-                    .center_x(Length::Fixed(44.0))
-                    .center_y(Length::Fixed(44.0))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(Color { a: 0.85, ..tint })),
-                        border: Border {
-                            radius: 22.0.into(),
+                    container(icon(glyph, 18.0, Color::WHITE))
+                        .width(Length::Fixed(44.0))
+                        .height(Length::Fixed(44.0))
+                        .center_x(Length::Fixed(44.0))
+                        .center_y(Length::Fixed(44.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(Color { a: 0.88, ..tint })),
+                            border: Border {
+                                radius: 22.0.into(),
+                                ..Default::default()
+                            },
                             ..Default::default()
-                        },
-                        ..Default::default()
-                    }),
+                        }),
                 ]
                 .align_x(Alignment::Center),
             )
@@ -552,7 +606,7 @@ fn render_video_card<'a>(
     let meta_row = row![
         avatar_circle(&video.channel_title, tint, 32.0 * metrics.scale),
         column![
-            text(&video.title)
+            text(truncate_text(&video.title, 58))
                 .font(FONT_UI_SEMIBOLD)
                 .size(metrics.font_body)
                 .color(palette.text_primary),
@@ -578,21 +632,32 @@ fn render_video_card<'a>(
         .style(ghost_button_style(palette, metrics.radius_md, false));
 
     let actions = row![
-        button(text(&video.channel_title).size(metrics.font_micro).color(palette.text_muted))
-            .on_press(UiMessage::OpenChannel(video.channel_id.clone()))
-            .padding([3, 6])
-            .style(ghost_button_style(palette, metrics.radius_sm, false)),
+        button(
+            text("Channel")
+                .size(metrics.font_micro)
+                .color(palette.text_muted),
+        )
+        .on_press(UiMessage::OpenChannel(video.channel_id.clone()))
+        .padding([3, 8])
+        .style(ghost_button_style(palette, metrics.radius_sm, false)),
         Space::with_width(Length::Fill),
-        button(text("+ Queue").size(metrics.font_micro))
-            .on_press(UiMessage::AddToQueue(video.id.clone()))
-            .padding([3, 9])
-            .style(secondary_button_style(palette, 999.0)),
-        button(text("◫").size(metrics.font_micro))
+        button(
+            row![
+                icon(Icon::Plus, 12.0, palette.text_secondary),
+                text("Queue").size(metrics.font_micro),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .on_press(UiMessage::AddToQueue(video.id.clone()))
+        .padding([4, 9])
+        .style(secondary_button_style(palette, 999.0)),
+        button(icon(Icon::Clock, 12.0, palette.text_secondary))
             .on_press(UiMessage::ToggleWatchLater(video.id.clone()))
-            .padding([3, 9])
+            .padding([5, 9])
             .style(secondary_button_style(palette, 999.0)),
     ]
-    .spacing(4)
+    .spacing(6)
     .padding([0, 8])
     .align_y(Alignment::Center);
 
@@ -661,10 +726,17 @@ fn render_home_view<'a>(
         .push(Space::with_width(Length::Fill))
         .push(pill_badge(loc.t("home.local_badge"), palette, metrics))
         .push(
-            button(text(loc.t("home.refresh")).size(metrics.font_caption))
-                .on_press(UiMessage::RefreshFeed)
-                .padding([6, 14])
-                .style(secondary_button_style(palette, 999.0)),
+            button(
+                row![
+                    icon(Icon::Refresh, 13.0, palette.text_secondary),
+                    text(loc.t("home.refresh")).size(metrics.font_caption),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(UiMessage::RefreshFeed)
+            .padding([6, 14])
+            .style(secondary_button_style(palette, 999.0)),
         );
 
     let mut col = Column::new().spacing(metrics.space_lg).push(styled_cat_row);
@@ -748,6 +820,21 @@ fn render_home_view<'a>(
             grid = grid.push(r);
         }
         col = col.push(grid);
+        if state.home_next_page_token.is_some() {
+            col = col.push(
+                container(
+                    button(
+                        text("Load More Videos")
+                            .font(FONT_UI_SEMIBOLD)
+                            .size(metrics.font_caption),
+                    )
+                    .on_press(UiMessage::LoadMoreHome)
+                    .padding([9, 22])
+                    .style(secondary_button_style(palette, 999.0)),
+                )
+                .center_x(Length::Fill),
+            );
+        }
     }
 
     col.into()
@@ -846,16 +933,40 @@ fn render_search_view<'a>(
                 _ => UiMessage::OpenVideo(item.id.clone()),
             };
             let tint = deterministic_tint(&item.channel_title);
+            let thumb_widget: Element<'a, UiMessage> =
+                if let Some(handle) = state.thumbnails.get(&item.thumbnail_url) {
+                    container(
+                        image(handle.clone())
+                            .width(Length::Fixed(160.0))
+                            .height(Length::Fixed(90.0))
+                            .content_fit(iced::ContentFit::Cover),
+                    )
+                    .width(Length::Fixed(160.0))
+                    .height(Length::Fixed(90.0))
+                    .clip(true)
+                    .style(move |_| container::Style {
+                        border: Border {
+                            radius: metrics.radius_sm.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .into()
+                } else {
+                    avatar_circle(&item.channel_title, tint, 46.0).into()
+                };
             let card = container(
                 button(
                     row![
-                        avatar_circle(&item.channel_title, tint, 40.0),
+                        thumb_widget,
                         column![
                             text(&item.title).font(FONT_UI_SEMIBOLD).size(metrics.font_heading).color(palette.text_primary),
                             text(format!("{} • {}", item.channel_title, item.kind))
                                 .size(metrics.font_caption)
                                 .color(palette.accent),
-                            text(&item.description).size(metrics.font_caption).color(palette.text_secondary),
+                            text(truncate_text(&item.description, 140))
+                                .size(metrics.font_caption)
+                                .color(palette.text_secondary),
                         ]
                         .spacing(4)
                         .width(Length::Fill),
@@ -871,6 +982,21 @@ fn render_search_view<'a>(
             .width(Length::Fill)
             .style(move |_| palette.card_container_style(metrics.radius_md));
             col = col.push(card);
+        }
+        if state.search_next_page_token.is_some() {
+            col = col.push(
+                container(
+                    button(
+                        text("Load More Results")
+                            .font(FONT_UI_SEMIBOLD)
+                            .size(metrics.font_caption),
+                    )
+                    .on_press(UiMessage::LoadMoreSearch)
+                    .padding([9, 22])
+                    .style(secondary_button_style(palette, 999.0)),
+                )
+                .center_x(Length::Fill),
+            );
         }
     }
 
@@ -910,13 +1036,7 @@ fn render_watch_view<'a>(
         );
     };
 
-    let player_height = if state.fullscreen_mode {
-        (state.window_height - 130.0).max(340.0)
-    } else if state.theater_mode {
-        480.0 * metrics.scale
-    } else {
-        380.0 * metrics.scale
-    };
+    let player_height = state.player_stage_height();
 
     let total_dur = state.player_duration_secs.max(video.duration.as_secs()).max(1);
     let pos_clamped = state.player_position_secs.min(total_dur);
@@ -924,20 +1044,54 @@ fn render_watch_view<'a>(
     let player_surface = container(
         column![
             accent_badge(loc.t("player.embed_notice"), palette, metrics),
-            Space::with_height(Length::Fixed(12.0)),
+            Space::with_height(Length::Fixed(10.0)),
             text(&video.title)
                 .font(FONT_UI_BOLD)
                 .size(metrics.font_title)
                 .color(Color::WHITE),
-            text(format!(
-                "{}  •  {} / {}",
-                if state.player_playing { "▶ Playing" } else { "⏸ Paused" },
-                format_seconds_hms(pos_clamped),
-                format_seconds_hms(total_dur)
-            ))
+            text(if state.embed_player_active && !state.show_account_modal {
+                format!(
+                    "Embedded YouTube Player  •  {} / {}",
+                    format_seconds_hms(pos_clamped),
+                    format_seconds_hms(total_dur)
+                )
+            } else {
+                "Embedded player paused / hidden".to_string()
+            })
             .font(FONT_MONO_BOLD)
-            .size(metrics.font_body)
-            .color(Color::from_rgb8(210, 216, 228)),
+            .size(metrics.font_caption)
+            .color(Color::from_rgb8(178, 188, 206)),
+            Space::with_height(Length::Fixed(12.0)),
+            row![
+                button(
+                    row![
+                        icon(Icon::Refresh, 13.0, Color::WHITE),
+                        text(if state.embed_player_active {
+                            "Hide Embed"
+                        } else {
+                            "Show Embed Player"
+                        })
+                        .size(metrics.font_caption),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(UiMessage::ToggleEmbedVisible)
+                .padding([7, 14])
+                .style(secondary_button_style(palette, 999.0)),
+                button(
+                    row![
+                        icon(Icon::ExternalLink, 13.0, Color::WHITE),
+                        text(loc.t("player.open_in_browser")).size(metrics.font_caption),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(UiMessage::OpenInExternalBrowser(video.watch_url()))
+                .padding([7, 14])
+                .style(primary_button_style(palette, 999.0)),
+            ]
+            .spacing(10),
         ]
         .spacing(6)
         .align_x(Alignment::Center),
@@ -977,16 +1131,25 @@ fn render_watch_view<'a>(
 
     let transport_bar = row![
         button(
-            text(if state.player_playing {
-                loc.t("player.pause")
-            } else {
-                loc.t("player.play")
-            })
-            .font(FONT_UI_SEMIBOLD)
-            .size(metrics.font_caption)
+            row![
+                icon(
+                    if state.player_playing { Icon::Pause } else { Icon::Play },
+                    13.0,
+                    palette.on_accent,
+                ),
+                text(if state.player_playing {
+                    loc.t("player.pause")
+                } else {
+                    loc.t("player.play")
+                })
+                .font(FONT_UI_SEMIBOLD)
+                .size(metrics.font_caption),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
         )
         .on_press(UiMessage::PlayerTogglePlay)
-        .padding([8, 18])
+        .padding([8, 16])
         .style(primary_button_style(palette, 999.0)),
         button(text("-10s").size(metrics.font_caption))
             .on_press(UiMessage::PlayerSeekRelative(-10))
@@ -997,15 +1160,14 @@ fn render_watch_view<'a>(
             .padding([8, 12])
             .style(secondary_button_style(palette, 999.0)),
         button(
-            text(if state.player_muted {
-                loc.t("player.unmute")
-            } else {
-                loc.t("player.mute")
-            })
-            .size(metrics.font_caption)
+            icon(
+                if state.player_muted { Icon::VolumeMute } else { Icon::Volume },
+                14.0,
+                palette.text_primary,
+            )
         )
         .on_press(UiMessage::PlayerToggleMute)
-        .padding([8, 12])
+        .padding([8, 10])
         .style(secondary_button_style(palette, 999.0)),
         container(
             slider(
@@ -1015,7 +1177,7 @@ fn render_watch_view<'a>(
             )
             .step(0.05_f32)
         )
-        .width(Length::Fixed(96.0)),
+        .width(Length::Fixed(90.0)),
         Space::with_width(Length::Fill),
         filter_chip("0.75x".into(), (state.player_rate - 0.75).abs() < 0.05, UiMessage::PlayerRateChanged(0.75), palette, metrics),
         filter_chip("1.0x".into(), (state.player_rate - 1.0).abs() < 0.05, UiMessage::PlayerRateChanged(1.0), palette, metrics),
@@ -1025,17 +1187,24 @@ fn render_watch_view<'a>(
             .on_press(UiMessage::PlayerToggleTheater)
             .padding([7, 12])
             .style(secondary_button_style(palette, metrics.radius_sm)),
-        button(text(loc.t("player.fullscreen")).size(metrics.font_caption))
-            .on_press(UiMessage::PlayerToggleFullscreen)
-            .padding([7, 12])
-            .style(secondary_button_style(palette, metrics.radius_sm)),
+        button(
+            row![
+                icon(Icon::Maximize, 13.0, palette.text_primary),
+                text(loc.t("player.fullscreen")).size(metrics.font_caption),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(UiMessage::PlayerToggleFullscreen)
+        .padding([7, 12])
+        .style(secondary_button_style(palette, metrics.radius_sm)),
         button(text(loc.t("player.mini_player")).size(metrics.font_caption))
             .on_press(UiMessage::PlayerToggleMini)
             .padding([7, 12])
             .style(secondary_button_style(palette, metrics.radius_sm)),
-        button(text(loc.t("player.open_in_browser")).size(metrics.font_caption))
+        button(icon(Icon::ExternalLink, 14.0, palette.text_primary))
             .on_press(UiMessage::OpenInExternalBrowser(video.watch_url()))
-            .padding([7, 12])
+            .padding([8, 10])
             .style(secondary_button_style(palette, metrics.radius_sm)),
     ]
     .spacing(6)
@@ -1043,6 +1212,8 @@ fn render_watch_view<'a>(
 
     let is_sub = state.subscribed_ids.contains(&video.channel_id);
     let ch_tint = deterministic_tint(&video.channel_title);
+    let like_active = state.current_video_rating == VideoRating::Like;
+    let dislike_active = state.current_video_rating == VideoRating::Dislike;
     let action_bar = row![
         button(
             row![
@@ -1080,32 +1251,61 @@ fn render_watch_view<'a>(
             }
         }),
         Space::with_width(Length::Fill),
-        filter_chip(
-            format!("👍 {}", loc.t("watch.like")),
-            state.current_video_rating == VideoRating::Like,
-            UiMessage::RateCurrentVideo(VideoRating::Like),
-            palette,
-            metrics,
-        ),
-        filter_chip(
-            format!("👎 {}", loc.t("watch.dislike")),
-            state.current_video_rating == VideoRating::Dislike,
-            UiMessage::RateCurrentVideo(VideoRating::Dislike),
-            palette,
-            metrics,
-        ),
-        button(text(loc.t("watch.save_later")).size(metrics.font_caption))
-            .on_press(UiMessage::ToggleWatchLater(video.id.clone()))
-            .padding([6, 12])
-            .style(secondary_button_style(palette, 999.0)),
-        button(text(loc.t("watch.bookmark_ts")).size(metrics.font_caption))
-            .on_press(UiMessage::AddTimestampBookmark)
-            .padding([6, 12])
-            .style(secondary_button_style(palette, 999.0)),
-        button(text(loc.t("watch.copy_ts_link")).size(metrics.font_caption))
-            .on_press(UiMessage::CopyTimestampUrl)
-            .padding([6, 12])
-            .style(secondary_button_style(palette, 999.0)),
+        button(
+            row![
+                icon(Icon::ThumbsUp, 13.0, if like_active { palette.on_accent } else { palette.text_secondary }),
+                text(loc.t("watch.like")).size(metrics.font_micro),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(UiMessage::RateCurrentVideo(VideoRating::Like))
+        .padding([6, 12])
+        .style(chip_button_style(palette, like_active)),
+        button(
+            row![
+                icon(Icon::ThumbsDown, 13.0, if dislike_active { palette.on_accent } else { palette.text_secondary }),
+                text(loc.t("watch.dislike")).size(metrics.font_micro),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(UiMessage::RateCurrentVideo(VideoRating::Dislike))
+        .padding([6, 12])
+        .style(chip_button_style(palette, dislike_active)),
+        button(
+            row![
+                icon(Icon::Clock, 13.0, palette.text_secondary),
+                text(loc.t("watch.save_later")).size(metrics.font_caption),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(UiMessage::ToggleWatchLater(video.id.clone()))
+        .padding([6, 12])
+        .style(secondary_button_style(palette, 999.0)),
+        button(
+            row![
+                icon(Icon::Bookmark, 13.0, palette.text_secondary),
+                text(loc.t("watch.bookmark_ts")).size(metrics.font_caption),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(UiMessage::AddTimestampBookmark)
+        .padding([6, 12])
+        .style(secondary_button_style(palette, 999.0)),
+        button(
+            row![
+                icon(Icon::Link, 13.0, palette.text_secondary),
+                text(loc.t("watch.copy_ts_link")).size(metrics.font_caption),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(UiMessage::CopyTimestampUrl)
+        .padding([6, 12])
+        .style(secondary_button_style(palette, 999.0)),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -1211,10 +1411,18 @@ fn render_watch_view<'a>(
                     row![
                         avatar_circle(&c.author_name, ctint, 30.0),
                         column![
-                            text(format!("{}  •  👍 {}", c.author_name, c.like_count))
-                                .font(FONT_UI_SEMIBOLD)
-                                .size(metrics.font_caption)
-                                .color(palette.accent),
+                            row![
+                                text(&c.author_name)
+                                    .font(FONT_UI_SEMIBOLD)
+                                    .size(metrics.font_caption)
+                                    .color(palette.accent),
+                                icon(Icon::ThumbsUp, 11.0, palette.text_muted),
+                                text(c.like_count.to_string())
+                                    .size(metrics.font_micro)
+                                    .color(palette.text_muted),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
                             text(&c.text).size(metrics.font_body),
                         ]
                         .spacing(3)
@@ -1242,27 +1450,61 @@ fn render_watch_view<'a>(
                     .font(FONT_UI_SEMIBOLD)
                     .size(metrics.font_heading)
                     .width(Length::Fill),
-                button(text("Next ▶").size(metrics.font_micro))
-                    .on_press(UiMessage::PlayNextInQueue)
-                    .padding([4, 10])
-                    .style(secondary_button_style(palette, 999.0)),
+                button(
+                    row![
+                        text("Next").size(metrics.font_micro),
+                        icon(Icon::SkipNext, 12.0, palette.text_secondary),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(UiMessage::PlayNextInQueue)
+                .padding([4, 10])
+                .style(secondary_button_style(palette, 999.0)),
             ]
             .align_y(Alignment::Center),
         );
 
-    for qv in state.queue.iter().chain(state.home_videos.iter()).take(6) {
+    for qv in state.queue.iter().chain(state.home_videos.iter()).take(8) {
+        if qv.id == video.id {
+            continue;
+        }
         let qtint = deterministic_tint(&qv.channel_title);
+        let qthumb: Element<'a, UiMessage> =
+            if let Some(handle) = state.thumbnails.get(&qv.thumbnail_url) {
+                container(
+                    image(handle.clone())
+                        .width(Length::Fixed(96.0))
+                        .height(Length::Fixed(54.0))
+                        .content_fit(iced::ContentFit::Cover),
+                )
+                .width(Length::Fixed(96.0))
+                .height(Length::Fixed(54.0))
+                .clip(true)
+                .style(move |_| container::Style {
+                    border: Border {
+                        radius: 6.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .into()
+            } else {
+                avatar_circle(&qv.channel_title, qtint, 34.0).into()
+            };
         right_col = right_col.push(
             button(
                 row![
-                    avatar_circle(&qv.channel_title, qtint, 28.0),
+                    qthumb,
                     column![
-                        text(&qv.title).font(FONT_UI_SEMIBOLD).size(metrics.font_caption),
+                        text(truncate_text(&qv.title, 48))
+                            .font(FONT_UI_SEMIBOLD)
+                            .size(metrics.font_caption),
                         text(format!("{} • {}", qv.channel_title, qv.formatted_duration()))
                             .size(metrics.font_micro)
                             .color(palette.text_muted),
                     ]
-                    .spacing(2)
+                    .spacing(3)
                     .width(Length::Fill),
                 ]
                 .spacing(10)
@@ -1296,17 +1538,27 @@ fn render_mini_player_bar<'a>(
 ) -> Element<'a, UiMessage> {
     container(
         row![
-            text(format!("▶ {} — {}", video.title, video.channel_title))
+            icon(Icon::Play, 13.0, palette.accent),
+            text(format!("{} — {}", video.title, video.channel_title))
                 .font(FONT_UI_SEMIBOLD)
                 .size(metrics.font_caption)
                 .width(Length::Fill),
             button(
-                text(if state.player_playing {
-                    loc.t("player.pause")
-                } else {
-                    loc.t("player.play")
-                })
-                .size(metrics.font_micro)
+                row![
+                    icon(
+                        if state.player_playing { Icon::Pause } else { Icon::Play },
+                        11.0,
+                        palette.on_accent,
+                    ),
+                    text(if state.player_playing {
+                        loc.t("player.pause")
+                    } else {
+                        loc.t("player.play")
+                    })
+                    .size(metrics.font_micro),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
             )
             .on_press(UiMessage::PlayerTogglePlay)
             .padding([5, 12])
@@ -1315,7 +1567,7 @@ fn render_mini_player_bar<'a>(
                 .on_press(UiMessage::OpenVideo(video.id.clone()))
                 .padding([5, 12])
                 .style(secondary_button_style(palette, 999.0)),
-            button(text("✕").size(metrics.font_micro))
+            button(icon(Icon::Close, 13.0, palette.text_muted))
                 .on_press(UiMessage::PlayerToggleMini)
                 .padding([5, 8])
                 .style(ghost_button_style(palette, metrics.radius_sm, false)),

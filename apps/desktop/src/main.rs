@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod webview_host;
 
 use app::FluxTubeApp;
 use fluxtube_diagnostics::init_logging;

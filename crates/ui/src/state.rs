@@ -66,6 +66,7 @@ pub struct UiState {
 
     pub home_category: String,
     pub home_videos: Vec<Video>,
+    pub home_next_page_token: Option<String>,
     pub trending_videos: Vec<Video>,
     pub continue_watching: Vec<HistoryEntry>,
     pub subscriptions: Vec<Channel>,
@@ -74,10 +75,13 @@ pub struct UiState {
     pub search_query: String,
     pub search_history: Vec<String>,
     pub search_results: Vec<SearchResultItem>,
+    pub search_next_page_token: Option<String>,
     pub search_type: SearchResourceType,
     pub search_duration: VideoDurationFilter,
     pub search_order: SearchOrder,
     pub search_loading: bool,
+    pub main_scroll_y: f32,
+    pub embed_player_active: bool,
 
     pub current_video: Option<Video>,
     pub current_video_rating: VideoRating,
@@ -202,6 +206,7 @@ impl UiState {
             last_api_error: None,
             home_category: "All".to_string(),
             home_videos: Vec::new(),
+            home_next_page_token: None,
             trending_videos: Vec::new(),
             continue_watching: Vec::new(),
             subscriptions: Vec::new(),
@@ -209,10 +214,13 @@ impl UiState {
             search_query: String::new(),
             search_history: Vec::new(),
             search_results: Vec::new(),
+            search_next_page_token: None,
             search_type: SearchResourceType::Video,
             search_duration: VideoDurationFilter::Any,
             search_order: SearchOrder::Relevance,
             search_loading: false,
+            main_scroll_y: 0.0,
+            embed_player_active: true,
             current_video: None,
             current_video_rating: VideoRating::None,
             chapters: Vec::new(),
@@ -284,6 +292,28 @@ impl UiState {
             m.sidebar_expanded_width
         };
         (self.window_width - sb - m.space_lg * 2.0).max(320.0)
+    }
+
+    pub fn player_stage_height(&self) -> f32 {
+        let m = self.metrics();
+        if self.fullscreen_mode {
+            (self.window_height - 130.0).max(340.0)
+        } else if self.theater_mode {
+            480.0 * m.scale
+        } else {
+            let w = self.content_width();
+            (w * 9.0 / 16.0).clamp(320.0, 500.0)
+        }
+    }
+}
+
+pub fn truncate_text(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", collected.trim_end())
+    } else {
+        s.to_string()
     }
 }
 

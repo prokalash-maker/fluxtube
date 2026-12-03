@@ -24,7 +24,8 @@ use fluxtube_storage::StorageManager;
 use fluxtube_ui::{extract_chapters, render_app, DeviceAuthState, Route, UiMessage, UiState};
 use fluxtube_updater::{UpdateChannel, UpdateCheckOutcome, UpdaterClient};
 use fluxtube_youtube_api::{
-    LiveYouTubeApiClient, MockYouTubeApiClient, SearchParams, YouTubeApiError, YouTubeDataApi,
+    LiveYouTubeApiClient, MockYouTubeApiClient, PageResult, SearchParams, SearchResponse,
+    YouTubeApiError, YouTubeDataApi,
 };
 use iced::keyboard::{self, Key};
 use iced::{window, Element, Subscription, Task};
@@ -37,7 +38,9 @@ use tokio_util::sync::CancellationToken;
 pub enum AppMessage {
     Ui(UiMessage),
     InitialFeedLoaded(Result<InitialFeedPayload, String>),
-    SearchCompleted(Result<Vec<fluxtube_youtube_api::SearchResultItem>, String>),
+    MoreHomeLoaded(Result<PageResult<Video>, String>),
+    SearchCompleted(Result<SearchResponse, String>),
+    MoreSearchLoaded(Result<SearchResponse, String>),
     VideoOpened(Result<VideoOpenPayload, String>),
     ChannelLoaded(Result<ChannelPayload, String>),
     CommentPosted(Result<Comment, String>),
@@ -52,12 +55,14 @@ pub enum AppMessage {
     UpdateChecked(Result<UpdateCheckOutcome, String>),
     Tick,
     KeyPressed(Key, keyboard::Modifiers),
-    WindowResized(f32, f32),
+    WindowResized(window::Id, f32, f32),
+    Noop,
 }
 
 #[derive(Debug, Clone)]
 pub struct InitialFeedPayload {
     pub popular: Vec<Video>,
+    pub popular_next_page_token: Option<String>,
     pub subscriptions: Vec<Channel>,
     pub playlists: Vec<Playlist>,
     pub user_channel: Option<Channel>,
@@ -99,6 +104,7 @@ pub struct FluxTubeApp {
     pub search_generation: u64,
     device_poll_in_flight: bool,
     pkce_cancel: Option<CancellationToken>,
+    window_id: Option<window::Id>,
 }
 
 fn build_api_client(
@@ -270,6 +276,16 @@ impl FluxTubeApp {
         ui.search_history = storage.get_search_history(15).unwrap_or_default();
         ui.bookmarks = storage.get_all_bookmarks().unwrap_or_default();
         ui.playlists = storage.get_playlists(acc_id.as_deref()).unwrap_or_default();
+        if let Ok(Some(wl_json)) = storage.get_setting("watch_later_videos") {
+            if let Ok(wl) = serde_json::from_str(&wl_json) {
+                ui.watch_later = wl;
+            }
+        }
+        if let Ok(Some(fav_json)) = storage.get_setting("favorite_channel_ids") {
+            if let Ok(favs) = serde_json::from_str(&fav_json) {
+                ui.favorite_channels = favs;
+            }
+        }
 
         let mut diagnostics = DiagnosticsCollector::new();
         ui.diagnostics = Some(diagnostics.generate_report(
@@ -303,6 +319,7 @@ impl FluxTubeApp {
             search_generation: 0,
             device_poll_in_flight: false,
             pkce_cancel: None,
+            window_id: None,
         };
 
         let init_task = if in_memory {
@@ -336,14 +353,20 @@ impl FluxTubeApp {
                     }
                 }
 
-                let popular = if has_api_key || is_mock {
+                let popular_page = if has_api_key || is_mock {
                     api.get_popular_videos("US", None, None, 20)
                         .await
-                        .map(|p| p.items)
                         .map_err(|e| e.to_string())?
                 } else {
-                    Vec::new()
+                    PageResult {
+                        items: Vec::new(),
+                        next_page_token: None,
+                        prev_page_token: None,
+                        total_results: 0,
+                    }
                 };
+                let popular = popular_page.items;
+                let popular_next_page_token = popular_page.next_page_token;
 
                 let mut user_channel = None;
                 let mut subscriptions = Vec::new();
@@ -401,6 +424,7 @@ impl FluxTubeApp {
 
                 Ok(InitialFeedPayload {
                     popular,
+                    popular_next_page_token,
                     subscriptions,
                     playlists,
                     user_channel,
@@ -482,6 +506,7 @@ impl FluxTubeApp {
         match message {
             AppMessage::InitialFeedLoaded(Ok(payload)) => {
                 self.ui.home_videos = payload.popular.clone();
+                self.ui.home_next_page_token = payload.popular_next_page_token;
                 self.ui.trending_videos = payload.popular.clone();
                 self.ui.shorts_videos = payload.popular.iter().filter(|v| v.is_short()).cloned().collect();
                 self.ui.live_videos = payload.popular.iter().filter(|v| v.is_live()).cloned().collect();
@@ -541,15 +566,88 @@ impl FluxTubeApp {
                 self.ui.error_banner = Some(e);
                 Task::none()
             }
-            AppMessage::SearchCompleted(Ok(items)) => {
-                self.ui.search_loading = false;
-                self.ui.search_results = items;
-                self.ui.quota_search = Some(self.quota.get_status(QuotaPool::Search));
+            AppMessage::MoreHomeLoaded(Ok(page)) => {
+                self.ui.home_next_page_token = page.next_page_token;
+                let existing: std::collections::HashSet<String> =
+                    self.ui.home_videos.iter().map(|v| v.id.clone()).collect();
+                let mut added = Vec::new();
+                for v in page.items {
+                    if !existing.contains(&v.id) {
+                        added.push(v.clone());
+                        self.ui.home_videos.push(v.clone());
+                        self.ui.trending_videos.push(v);
+                    }
+                }
+                self.ui.quota_general = Some(self.quota.get_status(QuotaPool::General));
+                self.prefetch_thumbnails(&added)
+            }
+            AppMessage::MoreHomeLoaded(Err(e)) => {
+                self.ui.toast = Some((e, true));
                 Task::none()
+            }
+            AppMessage::SearchCompleted(Ok(resp)) => {
+                self.ui.search_loading = false;
+                self.ui.search_next_page_token = resp.next_page_token;
+                self.ui.search_results = resp.items;
+                self.ui.quota_search = Some(self.quota.get_status(QuotaPool::Search));
+                let urls: Vec<Video> = self
+                    .ui
+                    .search_results
+                    .iter()
+                    .take(12)
+                    .map(|item| Video {
+                        id: item.id.clone(),
+                        title: item.title.clone(),
+                        description: String::new(),
+                        channel_id: item.channel_id.clone(),
+                        channel_title: item.channel_title.clone(),
+                        thumbnail_url: item.thumbnail_url.clone(),
+                        thumbnails: vec![],
+                        duration: Duration::ZERO,
+                        view_count: 0,
+                        like_count: None,
+                        published_at: item.published_at,
+                        embeddable: true,
+                        live_broadcast_content: None,
+                    })
+                    .collect();
+                self.prefetch_thumbnails(&urls)
             }
             AppMessage::SearchCompleted(Err(e)) => {
                 self.ui.search_loading = false;
                 self.ui.error_banner = Some(e);
+                Task::none()
+            }
+            AppMessage::MoreSearchLoaded(Ok(resp)) => {
+                self.ui.search_loading = false;
+                self.ui.search_next_page_token = resp.next_page_token;
+                let urls: Vec<Video> = resp
+                    .items
+                    .iter()
+                    .take(12)
+                    .map(|item| Video {
+                        id: item.id.clone(),
+                        title: item.title.clone(),
+                        description: String::new(),
+                        channel_id: item.channel_id.clone(),
+                        channel_title: item.channel_title.clone(),
+                        thumbnail_url: item.thumbnail_url.clone(),
+                        thumbnails: vec![],
+                        duration: Duration::ZERO,
+                        view_count: 0,
+                        like_count: None,
+                        published_at: item.published_at,
+                        embeddable: true,
+                        live_broadcast_content: None,
+                    })
+                    .collect();
+                self.ui.search_results.extend(resp.items);
+                self.ui.quota_search = Some(self.quota.get_status(QuotaPool::Search));
+                self.prefetch_thumbnails(&urls)
+            }
+            AppMessage::MoreSearchLoaded(Err(e)) => {
+                self.ui.search_loading = false;
+                self.ui.toast = Some((e, true));
                 Task::none()
             }
             AppMessage::VideoOpened(Ok(payload)) => {
@@ -559,6 +657,8 @@ impl FluxTubeApp {
                 self.ui.player_duration_secs = vid.duration.as_secs();
                 self.ui.player_position_secs = payload.resume_secs;
                 self.ui.player_playing = true;
+                self.ui.embed_player_active = true;
+                self.ui.main_scroll_y = 0.0;
                 self.ui.route = Route::Watch;
                 self.ui.mini_player_active = false;
                 self.ui.note_draft = self
@@ -594,12 +694,15 @@ impl FluxTubeApp {
                 };
                 self.ui.current_video = Some(vid);
 
-                Task::perform(
+                let load_task = Task::perform(
                     async move {
                         let _ = embed.load(source, true, start).await;
                     },
                     |_| AppMessage::Ui(UiMessage::RefreshDiagnostics),
-                )
+                );
+                let sync_task = self.sync_embed_task(true);
+                let thumb_task = self.prefetch_thumbnails(&self.ui.home_videos);
+                Task::batch([load_task, sync_task, thumb_task])
             }
             AppMessage::VideoOpened(Err(e)) => {
                 self.ui.error_banner = Some(e);
@@ -864,11 +967,13 @@ impl FluxTubeApp {
                 }
                 Task::none()
             }
-            AppMessage::WindowResized(w, h) => {
+            AppMessage::WindowResized(id, w, h) => {
+                self.window_id = Some(id);
                 self.ui.window_width = w;
                 self.ui.window_height = h;
-                Task::none()
+                self.sync_embed_task(false)
             }
+            AppMessage::Noop => Task::none(),
             AppMessage::KeyPressed(key, mods) => self.handle_shortcut(key, mods),
             AppMessage::Ui(msg) => self.handle_ui_message(msg),
         }
@@ -925,15 +1030,16 @@ impl FluxTubeApp {
             UiMessage::Navigate(route) => {
                 self.ui.route = route;
                 self.ui.error_banner = None;
+                self.ui.main_scroll_y = 0.0;
                 if route != Route::Watch && self.ui.current_video.is_some() {
                     let keep = self.ui.settings.performance.profile != PerformanceProfileType::UltraLite;
                     self.ui.mini_player_active = keep;
                 }
-                Task::none()
+                self.sync_embed_task(false)
             }
             UiMessage::ToggleSidebar => {
                 self.ui.sidebar_collapsed = !self.ui.sidebar_collapsed;
-                Task::none()
+                self.sync_embed_task(false)
             }
             UiMessage::PinSection(route) => {
                 if let Some(item) = self.ui.sidebar_items.iter_mut().find(|i| i.route == route) {
@@ -971,6 +1077,10 @@ impl FluxTubeApp {
                 self.ui.search_query = val;
                 Task::none()
             }
+            UiMessage::ClearSearchInput => {
+                self.ui.search_query.clear();
+                Task::none()
+            }
             UiMessage::SelectSearchSuggestion(q) => {
                 self.ui.search_query = q;
                 self.handle_ui_message(UiMessage::SubmitSearch)
@@ -982,7 +1092,7 @@ impl FluxTubeApp {
                 }
                 self.ui.route = Route::Search;
                 if q.is_empty() {
-                    return Task::none();
+                    return self.sync_embed_task(false);
                 }
                 if !self.ui.private_mode {
                     let _ = self.storage.add_search_query(&q);
@@ -990,6 +1100,7 @@ impl FluxTubeApp {
                 }
                 self.search_generation += 1;
                 self.ui.search_loading = true;
+                self.ui.search_next_page_token = None;
                 let api = self.api.clone();
                 let params = SearchParams {
                     query: q,
@@ -998,9 +1109,33 @@ impl FluxTubeApp {
                     resource_type: Some(self.ui.search_type),
                     ..Default::default()
                 };
-                Task::perform(
-                    async move { api.search(&params).await.map(|r| r.items).map_err(|e| e.to_string()) },
+                let search_task = Task::perform(
+                    async move { api.search(&params).await.map_err(|e| e.to_string()) },
                     AppMessage::SearchCompleted,
+                );
+                Task::batch([search_task, self.sync_embed_task(false)])
+            }
+            UiMessage::LoadMoreSearch => {
+                let Some(token) = self.ui.search_next_page_token.clone() else {
+                    return Task::none();
+                };
+                let q = self.ui.search_query.trim().to_string();
+                if q.is_empty() {
+                    return Task::none();
+                }
+                self.ui.search_loading = true;
+                let api = self.api.clone();
+                let params = SearchParams {
+                    query: q,
+                    order: Some(self.ui.search_order),
+                    video_duration: Some(self.ui.search_duration),
+                    resource_type: Some(self.ui.search_type),
+                    page_token: Some(token),
+                    ..Default::default()
+                };
+                Task::perform(
+                    async move { api.search(&params).await.map_err(|e| e.to_string()) },
+                    AppMessage::MoreSearchLoaded,
                 )
             }
             UiMessage::ClearSearchHistory => {
@@ -1028,6 +1163,34 @@ impl FluxTubeApp {
                 Task::none()
             }
             UiMessage::RefreshFeed => self.load_initial_feed_task(),
+            UiMessage::LoadMoreHome => {
+                let Some(token) = self.ui.home_next_page_token.clone() else {
+                    return Task::none();
+                };
+                let api = self.api.clone();
+                Task::perform(
+                    async move {
+                        api.get_popular_videos("US", None, Some(&token), 20)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    AppMessage::MoreHomeLoaded,
+                )
+            }
+            UiMessage::MainContentScrolled(y) => {
+                let was_hidden = self.ui.main_scroll_y > 16.0;
+                self.ui.main_scroll_y = y;
+                let now_hidden = y > 16.0;
+                if self.ui.route == Route::Watch && (was_hidden != now_hidden || !now_hidden) {
+                    self.sync_embed_task(false)
+                } else {
+                    Task::none()
+                }
+            }
+            UiMessage::ToggleEmbedVisible => {
+                self.ui.embed_player_active = !self.ui.embed_player_active;
+                self.sync_embed_task(self.ui.embed_player_active)
+            }
             UiMessage::SelectHomeCategory(cat) => {
                 self.ui.home_category = cat;
                 Task::none()
@@ -1110,15 +1273,15 @@ impl FluxTubeApp {
             }
             UiMessage::PlayerToggleTheater => {
                 self.ui.theater_mode = !self.ui.theater_mode;
-                Task::none()
+                self.sync_embed_task(false)
             }
             UiMessage::PlayerToggleFullscreen => {
                 self.ui.fullscreen_mode = !self.ui.fullscreen_mode;
-                Task::none()
+                self.sync_embed_task(false)
             }
             UiMessage::PlayerToggleMini => {
                 self.ui.mini_player_active = !self.ui.mini_player_active;
-                Task::none()
+                self.sync_embed_task(false)
             }
             UiMessage::ToggleCommentsPanel => {
                 self.ui.comments_visible = !self.ui.comments_visible;
@@ -1204,12 +1367,17 @@ impl FluxTubeApp {
                     .ui
                     .home_videos
                     .iter()
+                    .chain(self.ui.trending_videos.iter())
+                    .chain(self.ui.channel_videos.iter())
                     .chain(self.ui.current_video.iter())
                     .find(|v| v.id == video_id)
                     .cloned()
                 {
                     self.ui.watch_later.push(v);
-                    self.ui.toast = Some(("Saved to local Watch Later".to_string(), false));
+                    self.ui.toast = Some(("Saved to Watch Later".to_string(), false));
+                }
+                if let Ok(json) = serde_json::to_string(&self.ui.watch_later) {
+                    let _ = self.storage.set_setting("watch_later_videos", &json);
                 }
                 Task::none()
             }
@@ -1355,6 +1523,9 @@ impl FluxTubeApp {
                 } else {
                     self.ui.favorite_channels.insert(cid);
                 }
+                if let Ok(json) = serde_json::to_string(&self.ui.favorite_channels) {
+                    let _ = self.storage.set_setting("favorite_channel_ids", &json);
+                }
                 Task::none()
             }
             UiMessage::ChannelFilterChanged(f) => {
@@ -1432,6 +1603,17 @@ impl FluxTubeApp {
             }
             UiMessage::SwitchSettingsTab(tab) => {
                 self.ui.settings_tab = tab;
+                Task::none()
+            }
+            UiMessage::QuickToggleTheme => {
+                let next = if self.ui.palette().is_dark {
+                    "arctic_light"
+                } else {
+                    "graphite_dark"
+                };
+                self.ui.settings.theme = next.to_string();
+                self.settings_mgr.set(self.ui.settings.clone());
+                let _ = self.settings_mgr.sync_to_storage(&self.storage);
                 Task::none()
             }
             UiMessage::SelectTheme(kind) => {
@@ -1547,7 +1729,7 @@ impl FluxTubeApp {
             }
             UiMessage::ToggleAccountModal(open) => {
                 self.ui.show_account_modal = open;
-                Task::none()
+                self.sync_embed_task(false)
             }
             UiMessage::SwitchAuthTab(tab) => {
                 self.ui.auth_tab = tab;
@@ -1888,10 +2070,21 @@ impl FluxTubeApp {
                     .get_video_details(&[video_id.as_str()])
                     .await
                     .unwrap_or_default();
-                let video = details
-                    .pop()
-                    .or(fallback_video)
-                    .ok_or_else(|| format!("Video '{}' not found", video_id))?;
+                let video = details.pop().or(fallback_video).unwrap_or_else(|| Video {
+                    id: video_id.clone(),
+                    title: format!("YouTube Video ({})", video_id),
+                    description: "Loaded directly via YouTube URL in embedded player.".to_string(),
+                    channel_id: String::new(),
+                    channel_title: "YouTube".to_string(),
+                    thumbnail_url: format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", video_id),
+                    thumbnails: vec![],
+                    duration: Duration::ZERO,
+                    view_count: 0,
+                    like_count: None,
+                    published_at: Utc::now(),
+                    embeddable: true,
+                    live_broadcast_content: None,
+                });
                 let comments = api
                     .get_comment_threads(&video.id, "relevance", None)
                     .await
@@ -1905,6 +2098,111 @@ impl FluxTubeApp {
             },
             AppMessage::VideoOpened,
         )
+    }
+
+    fn build_webview_spec(&self, force_reload: bool) -> crate::webview_host::WebViewSyncSpec {
+        let video_id = self.ui.current_video.as_ref().map(|v| v.id.clone());
+        let destroy_when_hidden =
+            self.ui.settings.performance.profile == PerformanceProfileType::UltraLite
+                || video_id.is_none();
+
+        if self.ui.show_account_modal || !self.ui.embed_player_active || video_id.is_none() {
+            return crate::webview_host::WebViewSyncSpec {
+                visible: false,
+                destroy_when_hidden,
+                video_id,
+                start_secs: self.ui.player_position_secs,
+                force_reload: false,
+                bounds: fluxtube_player::PlayerBounds::default(),
+            };
+        }
+
+        let metrics = self.ui.metrics();
+        if self.ui.route == Route::Watch {
+            if self.ui.main_scroll_y > 16.0 {
+                return crate::webview_host::WebViewSyncSpec {
+                    visible: false,
+                    destroy_when_hidden: false,
+                    video_id,
+                    start_secs: self.ui.player_position_secs,
+                    force_reload: false,
+                    bounds: fluxtube_player::PlayerBounds::default(),
+                };
+            }
+            let top_bar_h = if self.ui.fullscreen_mode { 0.0 } else { 56.0 };
+            let sidebar_w = if self.ui.fullscreen_mode {
+                0.0
+            } else if self.ui.sidebar_collapsed {
+                metrics.sidebar_collapsed_width
+            } else {
+                metrics.sidebar_expanded_width
+            };
+            let pad = metrics.space_lg;
+            let w = (self.ui.window_width - sidebar_w - pad * 2.0).max(320.0);
+            let h = self.ui.player_stage_height();
+            crate::webview_host::WebViewSyncSpec {
+                visible: true,
+                destroy_when_hidden: false,
+                video_id,
+                start_secs: self.ui.player_position_secs,
+                force_reload,
+                bounds: fluxtube_player::PlayerBounds {
+                    x: (sidebar_w + pad) as i32,
+                    y: (top_bar_h + pad) as i32,
+                    width: w as u32,
+                    height: h as u32,
+                },
+            }
+        } else if self.ui.mini_player_active {
+            let pip_w = 320.0_f32;
+            let pip_h = 180.0_f32;
+            let x = (self.ui.window_width - pip_w - 18.0).max(16.0);
+            let y = (self.ui.window_height - pip_h - 68.0).max(64.0);
+            crate::webview_host::WebViewSyncSpec {
+                visible: true,
+                destroy_when_hidden: false,
+                video_id,
+                start_secs: self.ui.player_position_secs,
+                force_reload: false,
+                bounds: fluxtube_player::PlayerBounds {
+                    x: x as i32,
+                    y: y as i32,
+                    width: pip_w as u32,
+                    height: pip_h as u32,
+                },
+            }
+        } else {
+            crate::webview_host::WebViewSyncSpec {
+                visible: false,
+                destroy_when_hidden,
+                video_id,
+                start_secs: self.ui.player_position_secs,
+                force_reload: false,
+                bounds: fluxtube_player::PlayerBounds::default(),
+            }
+        }
+    }
+
+    fn sync_embed_task(&self, force_reload: bool) -> Task<AppMessage> {
+        let spec = self.build_webview_spec(force_reload);
+        if let Some(id) = self.window_id {
+            window::run_with_handle(id, move |handle| {
+                crate::webview_host::sync_webview(handle, spec);
+            })
+            .map(|_| AppMessage::Noop)
+        } else {
+            window::get_latest().then(move |id_opt| {
+                if let Some(id) = id_opt {
+                    let spec_cloned = spec.clone();
+                    window::run_with_handle(id, move |handle| {
+                        crate::webview_host::sync_webview(handle, spec_cloned);
+                    })
+                    .map(|_| AppMessage::Noop)
+                } else {
+                    Task::none()
+                }
+            })
+        }
     }
 
     pub fn view(&self) -> Element<'_, AppMessage> {
@@ -1925,7 +2223,7 @@ impl FluxTubeApp {
         };
 
         let keys = keyboard::on_key_press(|key, mods| Some(AppMessage::KeyPressed(key, mods)));
-        let resizes = window::resize_events().map(|(_id, size)| AppMessage::WindowResized(size.width, size.height));
+        let resizes = window::resize_events().map(|(id, size)| AppMessage::WindowResized(id, size.width, size.height));
 
         Subscription::batch([tick, device_tick, keys, resizes])
     }
